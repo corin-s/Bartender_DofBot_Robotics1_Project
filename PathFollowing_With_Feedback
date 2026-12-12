@@ -1,0 +1,248 @@
+"""
+Rosanna Lu
+11-10-2016
+
+Path following with feedback (PID)
+"""
+import numpy as np
+import time
+from Arm_Lib import Arm_Device
+import matplotlib.pyplot as plt
+
+
+""" Connect to Dofbot """
+Arm = Arm_Device()
+time.sleep(1)
+
+
+""" Dofbot functions """
+
+def moveJoint(jnum, ang, speedtime):
+    Arm.Arm_serial_servo_write(jnum, ang, speedtime)
+
+def readAllActualJointAngles():
+    q = []
+    for i in range(1, 6):
+        angle = Arm.Arm_serial_servo_read(i)
+        if angle is None or not np.isfinite(angle):
+            time.sleep(0.1)
+            angle = Arm.Arm_serial_servo_read(i)
+        if angle is None or not np.isfinite(angle):
+            raise ValueError(f"Failed to read joint {i}")
+        q.append(angle)
+    return np.array(q, dtype=float)
+
+
+""" Generate joint-space path """
+q0 = np.array([45, 90, 45, 45, 90])
+qf = np.array([90, 90, 90, 90, 90])
+
+N = 30
+lamda = np.linspace(0, 1, N)
+
+# Linear joint-space interpolation (Desired path)
+qd = np.array([
+    (1 - l) * q0 + l * qf
+    for l in lamda
+])
+
+
+""" Safe Pre-positioning: Move joints individually with settling delays """
+print("Moving arm to starting position q0 safely...")
+for j in range(5):
+    moveJoint(j + 1, q0[j], 1000)
+    time.sleep(0.3)  # Give each joint time to process sequentially
+
+time.sleep(1.0)      # Final settling time for the whole arm to stabilize at q0
+
+
+""" PID Controller Gains """
+Kp = 0.3    # Proportional gain
+Ki = 0.001  # Integral gain (safely lowered)
+Kd = 0.1    # Derivative gain
+
+integral_error = np.zeros(5)
+previous_error = np.zeros(5)
+
+
+""" Execute Trajectory with Feedback Control """
+
+speedtime = 1000  # Execution speed
+dt = 0.8          # Delay time
+
+q_actual = []
+execution_time = []
+start_time = time.time()
+
+# Initial read for feedback baseline (Now accurately aligned with q0)
+q_measured_prev = readAllActualJointAngles()[:5]
+
+for i in range(N):
+    l = lamda[i]
+    q_desired = qd[i]
+    
+    # 1. Evaluate Error: e = desired - actual
+    error = q_desired - q_measured_prev
+    
+    # 2. PID Terms (with clamped integral error to prevent windup)
+    integral_error += error
+    integral_error = np.clip(integral_error, -50, 50)
+    
+    derivative_error = error - previous_error
+    
+    # 3. Compute Feedback Control Command
+    q_control = q_desired + (Kp * error) + (Ki * integral_error) + (Kd * derivative_error)
+    
+    # Constrain angles to valid servo range [0, 180]
+    q_control = np.clip(q_control, 0, 180)
+    
+    previous_error = error
+
+    # Command joints 1-5 with feedback-corrected values
+    for j in range(5):
+        moveJoint(j + 1, q_control[j], speedtime)
+        time.sleep(dt / 5.0)
+
+    time.sleep(dt)
+
+    # Read actual joint positions after movement
+    q_measured = readAllActualJointAngles()
+    q_measured_prev = q_measured[:5]
+    
+    q_actual.append(q_measured_prev)
+    
+    elapsed_time = time.time() - start_time
+    execution_time.append(elapsed_time)
+
+    print(f"Step {i}")
+    print(f"Lambda: {l:.1f}")
+    print(f"Time: {elapsed_time}")
+    print(f"Desired: {q_desired}")
+    print(f"Actual: {q_measured_prev}")
+
+
+q_actual = np.array(q_actual)
+
+""" Calculate Tracking Error for Evaluation """
+error_tracking = qd - q_actual
+
+print("\nTracking Error (PID Feedback):")
+print(error_tracking)
+
+# Calculate error norm at each step
+perror = np.linalg.norm(error_tracking, axis=1)
+print("\nPosition Error Norm:")
+print(perror)
+
+average_perror = np.mean(np.abs(error_tracking), axis=0)
+print("\nAverage Absolute Error per Joint with PID:")
+for j in range(5):
+    print(f"Joint {j+1}: {average_perror[j]:.3f} degrees")
+
+""" Minimum and Maximum Tracking Error """
+for j in range(5):
+    min_error = np.min(error_tracking[:, j])
+    max_error = np.max(error_tracking[:, j])
+    
+    print(f"\nJoint {j+1} Min & Max Error:")
+    print(f"  Minimum Error: {min_error:.4f} degrees")
+    print(f"  Maximum Error: {max_error:.4f} degrees")
+
+
+""" Graphing Results """
+
+# Plot 1A: 5 Subplots for Desired vs Actual (PID)
+fig, axes = plt.subplots(5, 1, figsize=(10, 14), sharex=True)
+
+for j in range(5):
+    axes[j].plot(lamda, qd[:, j], marker="o", label="Desired")
+    axes[j].plot(lamda, q_actual[:, j], marker="x", linestyle="--", label="Actual (PID)")
+    axes[j].set_title(f"Joint {j+1} with PID Control")
+    axes[j].set_ylabel("Angle (deg)")
+    axes[j].legend()
+    axes[j].grid(True)
+
+axes[4].set_xlabel("Lambda")
+plt.tight_layout()
+plt.savefig("plot_pid_5_desVact.png", dpi=300, bbox_inches="tight")
+plt.show()
+
+
+# Plot 1B: Combined Joint Trajectories vs Lambda
+plt.figure(figsize=(12, 7))
+
+for j in range(5):
+    plt.plot(lamda, qd[:, j], label=f"Joint {j+1} Desired")
+    plt.plot(lamda, q_actual[:, j], linestyle="--", marker="o", markersize=3, label=f"Joint {j+1} Actual (PID)")
+
+plt.xlabel("Lambda")
+plt.ylabel("Joint Angle (degrees)")
+plt.title("Desired vs Actual Joint Trajectories (PID)")
+plt.legend(ncol=2)
+plt.grid(True)
+plt.tight_layout()
+plt.savefig("plot_pid_combined_trajectory.png", dpi=300, bbox_inches="tight")
+plt.show()
+
+
+""" Plot 2: Lambda vs Time """
+
+plt.figure(figsize=(10, 5))
+plt.plot(execution_time, lamda, marker="o")
+plt.xlabel("Time (seconds)")
+plt.ylabel("Lambda")
+plt.title("Lambda vs Time (PID)")
+plt.grid(True)
+plt.tight_layout()
+plt.savefig("plot_pid_lambda_vs_time.png", dpi=300, bbox_inches="tight")
+plt.show()
+
+
+""" Plot 3: Tracking Error vs Time """
+
+plt.figure(figsize=(10, 6))
+
+for j in range(5):
+    plt.plot(
+        execution_time,
+        error_tracking[:, j],
+        marker="o",
+        label=f"Joint {j+1}"
+    )
+
+plt.axhline(y=0, linestyle="--", color="gray")
+plt.xlabel("Time (seconds)")
+plt.ylabel("Tracking Error (degrees)")
+plt.title("Joint Tracking Error vs Time (PID)")
+plt.legend()
+plt.grid(True)
+plt.tight_layout()
+plt.savefig("plot_pid_tracking_error_vs_time.png", dpi=300, bbox_inches="tight")
+plt.show()
+
+
+""" Plot 4: Tracking Error vs Lambda """
+
+plt.figure(figsize=(10, 6))
+
+for j in range(5):
+    plt.plot(
+        lamda,
+        error_tracking[:, j],
+        marker="o",
+        label=f"Joint {j+1}"
+    )
+
+plt.axhline(y=0, linestyle="--", color="gray")
+plt.xlabel("Lambda")
+plt.ylabel("Tracking Error (degrees)")
+plt.title("Joint Tracking Error vs Lambda (PID)")
+plt.legend()
+plt.grid(True)
+plt.tight_layout()
+plt.savefig("plot_pid_tracking_error_vs_lambda.png", dpi=300, bbox_inches="tight")
+plt.show()
+
+
+""" Release Dofbot """
+del Arm
