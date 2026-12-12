@@ -1,3 +1,14 @@
+"""
+Laura Phan
+12-02-2026
+
+Dofbot Bartender Project
+
+Color Recognition Testing Using Laptop Webcam
+Detects red, green, blue, and yellow cups
+using HSV color segmentation.
+"""
+
 import cv2
 import numpy as np
 
